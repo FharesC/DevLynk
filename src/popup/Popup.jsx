@@ -8,9 +8,15 @@ import {
   getRecentLinks, addRecentLink,
   getSettings, saveSettings,
   getFavorites, toggleFavorite,
-  deleteLinkFromCollection,
+  deleteLinkFromCollection, updateLinkInCollection,
 } from '../services/storage'
 import { Modal } from '../components/Modal'
+import { motion, AnimatePresence } from 'framer-motion'
+import { 
+  Link as LinkIcon, Moon, Sun, MoreHorizontal, 
+  Search, Folder, Star, Clock, Settings, ChevronLeft,
+  FolderPlus, Plus
+} from 'lucide-react'
 
 const isExtension = typeof chrome !== 'undefined' && chrome.runtime
 
@@ -29,6 +35,13 @@ export default function Popup() {
   const [modalTitle, setModalTitle] = useState('')
   const [modalUrl, setModalUrl] = useState('')
   const [modalFavicon, setModalFavicon] = useState('')
+
+  // Edit State
+  const [editTarget, setEditTarget] = useState(null) // link being edited
+
+  // Confirmation State
+  const [deleteTarget, setDeleteTarget] = useState(null) // { type: 'link' | 'collection', item: any }
+  const [isConfirmOpen, setIsConfirmOpen] = useState(false)
 
   // ── Cargar datos al abrir ──────────────────────────────────────
   useEffect(() => {
@@ -80,6 +93,7 @@ export default function Popup() {
     setModalMode('collection')
     setModalTitle('')
     setModalUrl('')
+    setEditTarget(null)
     setIsModalOpen(true)
   }
 
@@ -96,6 +110,7 @@ export default function Popup() {
   // ── Guardar pestaña actual en la colección abierta ─────────────
   async function openAddLink() {
     if (!activeCollection) return
+    setEditTarget(null)
 
     if (isExtension) {
       chrome.runtime.sendMessage({ type: 'GET_CURRENT_TAB' }, async (tab) => {
@@ -114,49 +129,95 @@ export default function Popup() {
     }
   }
 
+  // ── Abrir modal para editar link ───────────────────────────────
+  function openEditLink(link) {
+    setModalMode('link')
+    setEditTarget(link)
+    setModalTitle(link.title)
+    setModalUrl(link.url)
+    setModalFavicon(link.favicon)
+    setIsModalOpen(true)
+  }
+
   async function handleAddLink() {
     if (!activeCollection) return
     const title = modalTitle.trim()
     const url = modalUrl.trim()
     if (!url) return
 
-    // Si no hay favicon, intentamos obtener uno por dominio o usamos la inicial
-    let favicon = modalFavicon
-    if (!favicon && url.startsWith('http')) {
-      try {
-        const domain = new URL(url).hostname
-        favicon = `https://www.google.com/s2/favicons?domain=${domain}&sz=64`
-      } catch {
+    if (editTarget) {
+      // MODO EDICIÓN
+      const updated = await updateLinkInCollection(activeCollection.id, editTarget.id, { title, url })
+      setCollections(updated)
+      setActiveCollection(updated.find((c) => c.id === activeCollection.id))
+      setEditTarget(null)
+    } else {
+      // MODO CREACIÓN
+      let favicon = modalFavicon
+      if (!favicon && url.startsWith('http')) {
+        try {
+          const domain = new URL(url).hostname
+          favicon = `https://www.google.com/s2/favicons?domain=${domain}&sz=128`
+        } catch {
+          favicon = title?.[0]?.toUpperCase() || '?'
+        }
+      } else if (!favicon) {
         favicon = title?.[0]?.toUpperCase() || '?'
       }
-    } else if (!favicon) {
-      favicon = title?.[0]?.toUpperCase() || '?'
+
+      const newLink = {
+        id: Date.now().toString(),
+        title: title || url,
+        url,
+        favicon,
+        savedAt: Date.now(),
+      }
+      const updated = collections.map((col) =>
+        col.id === activeCollection.id
+          ? { ...col, links: [...col.links, newLink] }
+          : col
+      )
+      setCollections(updated)
+      setActiveCollection(updated.find((c) => c.id === activeCollection.id))
+      await saveCollections(updated)
     }
 
-    const newLink = {
-      id: Date.now().toString(),
-      title: title || url,
-      url,
-      favicon,
-      savedAt: Date.now(),
-    }
-    const updated = collections.map((col) =>
-      col.id === activeCollection.id
-        ? { ...col, links: [...col.links, newLink] }
-        : col
-    )
-    setCollections(updated)
-    setActiveCollection(updated.find((c) => c.id === activeCollection.id))
-    await saveCollections(updated)
     setIsModalOpen(false)
   }
 
-  // ── Eliminar link de una colección ─────────────────────────────
-  async function handleDeleteLink(link) {
-    if (!activeCollection) return
-    const updated = await deleteLinkFromCollection(activeCollection.id, link.id)
-    setCollections(updated)
-    setActiveCollection(updated.find((c) => c.id === activeCollection.id))
+  // ── Eliminar link (con confirmación) ───────────────────────────
+  function handleDeleteLink(link) {
+    setDeleteTarget({ type: 'link', item: link })
+    setIsConfirmOpen(true)
+  }
+
+  // ── Eliminar colección (con confirmación) ──────────────────────
+  function handleDeleteCollection(collection) {
+    setDeleteTarget({ type: 'collection', item: collection })
+    setIsConfirmOpen(true)
+  }
+
+  // ── Ejecutar eliminación confirmada ────────────────────────────
+  async function confirmDeletion() {
+    if (!deleteTarget) return
+
+    if (deleteTarget.type === 'link') {
+      const link = deleteTarget.item
+      if (activeCollection) {
+        const updated = await deleteLinkFromCollection(activeCollection.id, link.id)
+        setCollections(updated)
+        setActiveCollection(updated.find((c) => c.id === activeCollection.id))
+      }
+    } else if (deleteTarget.type === 'collection') {
+      const collection = deleteTarget.item
+      const updated = collections.filter((c) => c.id !== collection.id)
+      setCollections(updated)
+      await saveCollections(updated)
+      if (activeCollection?.id === collection.id) setActiveCollection(null)
+    }
+
+    setIsConfirmOpen(false)
+    setDeleteTarget(null)
   }
 
   // ── Favorito toggle ────────────────────────────────────────────
@@ -217,36 +278,29 @@ export default function Popup() {
 
       {/* Header */}
       <div className="header">
-        <div className="logo">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
-            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
-          </svg>
+        <div className="brand-container">
+          <img src="/Logo_no_fondo.png" alt="DevLynk Logo" className="brand-logo" />
+          <span className="brand">Dev<span>Lynk</span></span>
         </div>
-        <span className="brand">Dev<span>Lynk</span></span>
         <div className="header-actions">
           <button className="icon-btn" onClick={toggleTheme} title="Cambiar tema">
-            {theme === 'light' ? (
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="4"/>
-                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
-              </svg>
-            ) : (
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-              </svg>
-            )}
+            {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
           </button>
           <button className="icon-btn">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>
-            </svg>
+            <MoreHorizontal size={18} />
           </button>
         </div>
       </div>
 
       {/* Search */}
-      <SearchBar value={search} onChange={setSearch} onNew={activeCollection ? openAddLink : openAddCollection} />
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        onNew={activeCollection ? openAddLink : openAddCollection}
+        actionLabel={activeCollection ? 'Nuevo Enlace' : 'Nueva Carpeta'}
+        actionClass={activeCollection ? 'btn-add-link' : ''}
+        actionIcon={activeCollection ? <LinkIcon size={14} strokeWidth={2.5} /> : <FolderPlus size={14} strokeWidth={2.5} />}
+      />
 
       {/* Resultado de búsqueda */}
       {search.trim().length > 0 ? (
@@ -257,8 +311,20 @@ export default function Popup() {
           {searchResults.length === 0 ? (
             <div className="empty-state">No se encontraron enlaces</div>
           ) : (
-            searchResults.map((link) => (
-              <LinkCard key={link.id} link={link} onClick={openLink} />
+            searchResults.map((link, i) => (
+              <LinkCard 
+                key={link.id} 
+                link={link} 
+                index={i} 
+                onClick={openLink} 
+                onEdit={() => {
+                  const col = collections.find(c => c.links.some(l => l.id === link.id))
+                  if (col) setActiveCollection(col)
+                  openEditLink(link)
+                }}
+                onDelete={handleDeleteLink}
+                onToggleFavorite={handleToggleFavorite}
+              />
             ))
           )}
         </div>
@@ -269,29 +335,29 @@ export default function Popup() {
             <div className="popup-body">
               <div className="section-label" style={{ cursor: 'pointer' }} onClick={() => setActiveCollection(null)}>
                 <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="m15 18-6-6 6-6"/>
-                  </svg>
+                  <ChevronLeft size={14} />
                   {activeCollection.name}
                 </span>
                 <button
                   className="btn-open-all"
                   onClick={(e) => { e.stopPropagation(); openAll(activeCollection.links) }}
                 >
-                  Open All
+                  Abrir Todo
                 </button>
               </div>
 
               {activeCollection.links.length === 0 ? (
                 <div className="empty-state">
-                  <p>Esta colección está vacía.<br/>Presiona <strong>+ Nuevo</strong> para guardar la pestaña actual.</p>
+                  <p>Esta colección está vacía.<br/>Presiona <strong>+ Nuevo Enlace</strong> para guardar la pestaña actual.</p>
                 </div>
               ) : (
-                activeCollection.links.map((link) => (
+                activeCollection.links.map((link, i) => (
                   <LinkCard
                     key={link.id}
                     link={link}
+                    index={i}
                     onClick={openLink}
+                    onEdit={openEditLink}
                     onDelete={handleDeleteLink}
                     onToggleFavorite={handleToggleFavorite}
                   />
@@ -309,13 +375,12 @@ export default function Popup() {
                     activeId={null}
                     onSelect={setActiveCollection}
                     onAddCollection={openAddCollection}
+                    onDeleteCollection={handleDeleteCollection}
                   />
                   <div className="divider" />
                   <div className="section-label">
                     <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
-                      </svg>
+                      <Clock size={12} />
                       Enlaces Recientes
                     </span>
                   </div>
@@ -324,29 +389,46 @@ export default function Popup() {
                       <p>Aún no hay enlaces recientes</p>
                     </div>
                   ) : (
-                    recentLinks.map((link) => (
-                      <LinkCard key={link.id} link={link} onClick={openLink} onToggleFavorite={handleToggleFavorite} />
+                    recentLinks.map((link, i) => (
+                      <LinkCard 
+                        key={link.id} 
+                        link={link} 
+                        index={i} 
+                        onClick={openLink} 
+                        onEdit={() => {
+                          const col = collections.find(c => c.links.some(l => l.id === link.id))
+                          if (col) setActiveCollection(col)
+                          openEditLink(link)
+                        }}
+                        onDelete={handleDeleteLink}
+                        onToggleFavorite={handleToggleFavorite} 
+                      />
                     ))
                   )}
                 </>
               )}
 
-              {tab === 'favorites' && (
+               {tab === 'favorites' && (
                 favorites.length === 0 ? (
                   <div className="empty-state">
-                    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.3 }}>
-                      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
-                    </svg>
+                    <Star size={32} style={{ opacity: 0.3 }} />
                     <p>Marca enlaces como favoritos<br/>para verlos aquí</p>
                   </div>
                 ) : (
                   <>
                     <div className="section-label">Favoritos</div>
-                    {favorites.map((link) => (
+                    {favorites.map((link, i) => (
                       <LinkCard
                         key={link.id}
                         link={link}
+                        index={i}
                         onClick={openLink}
+                        onEdit={() => {
+                          const col = collections.find(c => c.links.some(l => l.id === link.id))
+                          if (col) setActiveCollection(col)
+                          openEditLink(link)
+                        }}
+                        onDelete={handleDeleteLink}
                         onToggleFavorite={handleToggleFavorite}
                       />
                     ))}
@@ -360,8 +442,20 @@ export default function Popup() {
                   {recentLinks.length === 0 ? (
                     <div className="empty-state"><p>Aún no hay enlaces recientes</p></div>
                   ) : (
-                    recentLinks.map((link) => (
-                      <LinkCard key={link.id} link={link} onClick={openLink} onToggleFavorite={handleToggleFavorite} />
+                    recentLinks.map((link, i) => (
+                      <LinkCard 
+                        key={link.id} 
+                        link={link} 
+                        index={i} 
+                        onClick={openLink} 
+                        onEdit={() => {
+                          const col = collections.find(c => c.links.some(l => l.id === link.id))
+                          if (col) setActiveCollection(col)
+                          openEditLink(link)
+                        }}
+                        onDelete={handleDeleteLink}
+                        onToggleFavorite={handleToggleFavorite} 
+                      />
                     ))
                   )}
                 </>
@@ -412,27 +506,10 @@ export default function Popup() {
       {/* Tab bar */}
       <div className="tab-bar">
         {[
-          { id: 'collections', label: 'Colecciones', icon: (
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-            </svg>
-          )},
-          { id: 'favorites', label: 'Favoritos', icon: (
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
-            </svg>
-          )},
-          { id: 'recent', label: 'Recientes', icon: (
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
-            </svg>
-          )},
-          { id: 'settings', label: 'Ajustes', icon: (
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
-              <circle cx="12" cy="12" r="3"/>
-            </svg>
-          )},
+          { id: 'collections', label: 'Carpetas', icon: <Folder size={16} /> },
+          { id: 'favorites', label: 'Favoritos', icon: <Star size={16} /> },
+          { id: 'recent', label: 'Historial', icon: <Clock size={16} /> },
+          { id: 'settings', label: 'Ajustes', icon: <Settings size={16} /> },
         ].map(({ id, label, icon }) => (
           <button
             key={id}
@@ -448,9 +525,10 @@ export default function Popup() {
       {/* Modal para Nuevo Enlace o Nueva Colección */}
       <Modal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        title={modalMode === 'link' ? 'Nuevo Enlace' : 'Nueva Colección'}
+        onClose={() => { setIsModalOpen(false); setEditTarget(null); }}
+        title={modalMode === 'link' ? (editTarget ? 'Editar Enlace' : 'Nuevo Enlace') : 'Nueva Colección'}
         onConfirm={modalMode === 'link' ? handleAddLink : handleAddCollection}
+        confirmLabel={editTarget ? 'Actualizar' : 'Guardar'}
       >
         <div className="form-group">
           <label>{modalMode === 'link' ? 'Nombre del enlace' : 'Nombre de la colección'}</label>
@@ -473,6 +551,21 @@ export default function Popup() {
             />
           </div>
         )}
+      </Modal>
+
+      {/* Modal de Confirmación de Eliminación */}
+      <Modal
+        isOpen={isConfirmOpen}
+        onClose={() => setIsConfirmOpen(false)}
+        title={<span className="modal-title warning">{deleteTarget?.type === 'link' ? '¿Eliminar enlace?' : '¿Eliminar colección?'}</span>}
+        confirmLabel="Eliminar"
+        confirmClass="btn-danger"
+        onConfirm={confirmDeletion}
+      >
+        <p>
+          ¿Estás seguro de que deseas eliminar <strong>{deleteTarget?.item?.title || deleteTarget?.item?.name}</strong>?
+          {deleteTarget?.type === 'collection' && " Esto eliminará también todos los enlaces guardados dentro."}
+        </p>
       </Modal>
 
     </div>
